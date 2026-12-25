@@ -30,3 +30,8 @@ jobs:
       - run: pytest -v
         env:
           POLLMUX_SRC: ${{ github.workspace }}/pollmux
+      - name: Go conformance suite and Go client against this server
+        working-directory: pollmux
+        run: go test -count=1 -v -run 'Conformance|External' .
+        env:
+          POLLMUX_CONFORMANCE_SERVER: python -m pollmux.testserver

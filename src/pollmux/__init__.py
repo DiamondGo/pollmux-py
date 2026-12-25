@@ -1,7 +1,8 @@
 """pollmux for Python: the pollmux wire protocol and a yamux session on top.
 
 Implements pollmux-spec conformance levels L0 (batch) and L1 (streamed
-download) as a client, and yamux compatible with the Go reference.
+download) as a client, L0–L2 as a server (pollmux.server, needs aiohttp),
+and yamux compatible with the Go reference.
 """
 
 from .client import Conn, ConnectError, Connector, TransportFailed, Unauthorized
