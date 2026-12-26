@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pollmux"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "pollmux wire protocol client, server and yamux for Python"
 readme = "README.md"
 license = { file = "LICENSE" }

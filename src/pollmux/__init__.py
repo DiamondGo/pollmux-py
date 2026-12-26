@@ -9,7 +9,7 @@ from .client import Conn, ConnectError, Connector, TransportFailed, Unauthorized
 from .protocol import PROTOCOL_VERSION, ProtocolError, ProtocolVersionError
 from .yamux import Session, SessionClosed, Stream, StreamReset, client_session, server_session
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 __all__ = [
     "PROTOCOL_VERSION",

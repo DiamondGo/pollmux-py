@@ -5,7 +5,7 @@ an asyncio client and server for a reliable byte stream over HTTP, and a
 yamux session compatible with the Go reference implementation,
 [pollmux](https://github.com/DiamondGo/pollmux).
 
-Status: in development; pre-release.
+Status: 0.1.0, the first release; the API may still change before 1.0.
 
 ## Conformance
 
@@ -30,7 +30,7 @@ The implementation never sends Pings and uses the fixed 256 KiB window.
 Requires Python 3.10 or later and [httpx](https://www.python-httpx.org/).
 
 ```sh
-pip install git+https://github.com/DiamondGo/pollmux-py
+pip install git+https://github.com/DiamondGo/pollmux-py@v0.1.0
 ```
 
 ```python
@@ -58,7 +58,7 @@ back off in that case ([PROTOCOL.md §19](https://github.com/DiamondGo/pollmux-s
 ### Server
 
 The server runs on [aiohttp](https://docs.aiohttp.org/)
-(`pip install 'pollmux[server] @ git+https://github.com/DiamondGo/pollmux-py'`).
+(`pip install 'pollmux[server] @ git+https://github.com/DiamondGo/pollmux-py@v0.1.0'`).
 Each session is a byte stream, the same `read`/`write`/`close` shape as a
 client `Conn`, so yamux runs on it the same way:
 
