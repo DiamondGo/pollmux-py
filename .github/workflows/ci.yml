@@ -24,7 +24,7 @@ jobs:
         with:
           repository: DiamondGo/pollmux
           # The reference server this implementation is tested against.
-          ref: v0.2.4
+          ref: v0.2.6
           path: pollmux
       - run: pip install -e '.[test]'
       - run: pytest -v
@@ -35,3 +35,4 @@ jobs:
         run: go test -count=1 -v -run 'Conformance|External' .
         env:
           POLLMUX_CONFORMANCE_SERVER: python -m pollmux.testserver
+          POLLMUX_CONFORMANCE_OFFERS: websocket,resume

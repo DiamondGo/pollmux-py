@@ -11,7 +11,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import httpx
 import pytest
+from support import RESUMABLE_CASES, echo_check, resume_survives_kills
 
 from pollmux import Connector, Unauthorized, client_session, server_session
 
@@ -49,34 +51,84 @@ def run(coro):
     asyncio.run(asyncio.wait_for(coro, 60))
 
 
-async def echo_check(conn, total, piece):
-    data = random.Random(total).randbytes(total)
-
-    async def writer():
-        for i in range(0, total, piece):
-            await conn.write(data[i : i + piece])
-
-    async def reader():
-        got = bytearray()
-        while len(got) < total:
-            chunk = await conn.read()
-            assert chunk, f"ended after {len(got)} bytes"
-            got += chunk
-        return bytes(got)
-
-    _, got = await asyncio.gather(writer(), reader())
-    assert got == data
-
-
 @pytest.mark.parametrize("stream", [False, True], ids=["batch", "stream_download"])
 def test_raw_echo(server, stream):
     url = server("-mode", "raw", "-poll-mode", "stream", "-max-send", "65536", "-poll-buffer", "32768")
 
     async def main():
-        conn = await Connector(url, prefer_stream=stream).connect()
+        conn = await Connector(url, prefer_stream=stream, upload_stream_preference="batch").connect()
         assert conn.response.poll_mode == ("stream" if stream else "batch")
         assert conn.response.upload_stream_mode == ""
         await echo_check(conn, 1 << 20, 10000)
+        await conn.close()
+
+    run(main())
+
+
+@pytest.mark.parametrize("pref", ["", "stream", "batch"], ids=["auto", "stream", "batch"])
+def test_upload_modes(server, pref):
+    url = server("-mode", "raw", "-poll-mode", "stream")
+
+    async def main():
+        conn = await Connector(url, prefer_stream=True, upload_stream_preference=pref).connect()
+        assert conn.upload_streamed == (pref != "batch")
+        assert conn.transport == ("stream/batch" if pref == "batch" else "stream/stream")
+        await echo_check(conn, 1 << 20, 10000)
+        await conn.close()
+
+    run(main())
+
+
+def test_websocket_echo(server):
+    url = server("-mode", "yamux-echo", "-websocket")
+
+    async def main():
+        conn = await Connector(url, prefer_websocket=True).connect()
+        assert conn.transport == "websocket" and not conn.resumable
+        sess = client_session(conn)
+        st = await sess.open_stream()
+        data = random.Random(7).randbytes(600000)
+        _, got = await asyncio.gather(st.write(data), st.readexactly(len(data)))
+        assert got == data
+        await sess.close()
+        assert not conn.transport_failed.is_set()
+
+    run(main())
+
+
+RESUME_ARGS = ("-mode", "raw", "-poll-mode", "stream", "-websocket", "-resume", "-resume-grace", "10s")
+
+
+@pytest.mark.parametrize("name,options,transport", RESUMABLE_CASES, ids=[c[0] for c in RESUMABLE_CASES])
+def test_resumable_echo(server, name, options, transport):
+    url = server(*RESUME_ARGS)
+
+    async def main():
+        conn = await Connector(url, prefer_resume=True, **options).connect()
+        assert conn.resumable and conn.transport == transport
+        await echo_check(conn, 1 << 20, 10000)
+        await conn.close()
+
+    run(main())
+
+
+@pytest.mark.parametrize("name,options,transport", RESUMABLE_CASES, ids=[c[0] for c in RESUMABLE_CASES])
+def test_resume_survives_kills(server, name, options, transport):
+    url = server(*RESUME_ARGS)
+    run(resume_survives_kills(url, options, transport))
+
+
+@pytest.mark.parametrize("name,options,transport", RESUMABLE_CASES, ids=[c[0] for c in RESUMABLE_CASES])
+def test_server_close_ends_resumable_conn(server, name, options, transport):
+    url = server(*RESUME_ARGS)
+
+    async def main():
+        conn = await Connector(url, prefer_resume=True, **options).connect()
+        await echo_check(conn, 1000, 100)
+        async with httpx.AsyncClient() as http:
+            assert (await http.delete(f"{url}/tunnel/{conn.session_id}")).status_code == 200
+        await asyncio.wait_for(conn.transport_failed.wait(), 15)
+        assert await conn.read() == b""
         await conn.close()
 
     run(main())

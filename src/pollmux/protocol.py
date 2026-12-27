@@ -117,6 +117,16 @@ class FrameDecoder:
         return not self._buf
 
 
+def parse_offset_header(values: list[str], name: str) -> int:
+    """A batch offset header (§14.7): exactly one, decimal digits, u64."""
+    if len(values) != 1:
+        raise ProtocolError(f"expected exactly one {name} header")
+    s = values[0]
+    if not s or not s.isascii() or not s.isdigit() or int(s) >= 1 << 64:
+        raise ProtocolError(f"invalid {name}: {s!r}")
+    return int(s)
+
+
 WS_TYPES = (FRAME_DATA, FRAME_HEARTBEAT, FRAME_ACK, FRAME_SEQ_DATA)
 
 

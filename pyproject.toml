@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pollmux"
-version = "0.1.0"
+version = "0.2.0"
 description = "pollmux wire protocol client, server and yamux for Python"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-dependencies = ["httpx>=0.27"]
+dependencies = ["httpx>=0.27", "websockets>=13"]
 
 [project.optional-dependencies]
 server = ["aiohttp>=3.9"]

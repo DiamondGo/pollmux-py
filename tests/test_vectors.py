@@ -14,7 +14,11 @@ from pollmux.protocol import (
     decode_ws_message,
     encode_frame,
     encode_ws_message,
+    parse_offset_header,
 )
+from pollmux.pipe import Pipe
+from pollmux.reliable import Reliable, RelError
+from pollmux.server import parse_resume_request
 from pollmux.yamux import encode_header
 
 VECTORS = Path(__file__).resolve().parent.parent / "spec" / "vectors"
@@ -97,3 +101,63 @@ def test_connect_responses_are_accepted(c):
 def test_yamux_frames(c):
     got = encode_header(c["type"], c["flags"], c["stream_id"], c["length"]) + bytes.fromhex(c["payload_hex"])
     assert got.hex() == c["hex"]
+
+
+def sending(acked, sent):
+    rl = Reliable(Pipe(), Pipe())
+    rl.acked_offset, rl.send_offset, rl.sent_cursor = acked, sent, sent
+    rl._replay = bytearray(sent - acked)
+    return rl
+
+
+@pytest.mark.parametrize("c", load("reliable.json")["recv"], ids=lambda c: c["name"])
+def test_reliable_recv(c):
+    rl = Reliable(Pipe(), Pipe())
+    rl.recv_offset = c["recv_offset"]
+    data = bytes.fromhex(c["data_hex"])
+    if c["result"] == "gap":
+        with pytest.raises(RelError) as e:
+            rl.recv_in(c["off"], data)
+        assert e.value.kind == RelError.GAP
+    else:
+        rl.recv_in(c["off"], data)
+    assert rl.inp.take(1 << 20) == bytes.fromhex(c["delivered_hex"])
+    assert rl.recv_offset == c["new_recv_offset"]
+
+
+@pytest.mark.parametrize("c", load("reliable.json")["ack"], ids=lambda c: c["name"])
+def test_reliable_ack(c):
+    rl = sending(c["acked_offset"], c["send_offset"])
+    if c["result"] == "bad_ack":
+        with pytest.raises(RelError) as e:
+            rl.ack(c["ack"])
+        assert e.value.kind == RelError.BAD_ACK
+        assert rl.broken
+    else:
+        rl.ack(c["ack"])
+        assert rl.acked_offset == c["new_acked_offset"]
+        assert rl.unacked == c["send_offset"] - c["new_acked_offset"]
+
+
+@pytest.mark.parametrize("c", load("reliable.json")["resume_range"], ids=lambda c: c["name"])
+def test_reliable_resume_range(c):
+    rl = sending(c["acked_offset"], c["send_offset"])
+    assert rl.resume_out(c["peer_recv"]) == c["accept"]
+    if c["accept"]:
+        assert rl.sent_cursor == rl.acked_offset == c["peer_recv"]
+
+
+@pytest.mark.parametrize("c", load("reliable.json")["offset_header"], ids=lambda c: c["name"])
+def test_offset_header(c):
+    if c["valid"]:
+        assert parse_offset_header(c["values"], "X-Recv-Offset") == c.get("value", 0)
+    else:
+        with pytest.raises(ProtocolError):
+            parse_offset_header(c["values"], "X-Recv-Offset")
+
+
+def test_resume_messages():
+    cases = {c["kind"]: c["json"] for c in load("reliable.json")["resume_messages"]}
+    req = cases["resume_request"]
+    assert parse_resume_request(json.dumps(req).encode()) == (req["protocol_version"], req["recv_offset"])
+    assert cases["resume_response"]["resumed"] is True
