@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 from aiohttp import web
+from support import RESUMABLE_CASES, echo_check, resume_survives_kills
 
 from pollmux import Connector, Unauthorized, client_session, server_session
 from pollmux.server import DisconnectReason, Hooks, Server, ServerConfig, StatusError
@@ -53,58 +54,42 @@ def echo_hooks(**kw):
     return Hooks(on_connect=on_connect, **kw)
 
 
-async def echo_check(conn, total, piece):
-    data = random.Random(total).randbytes(total)
-
-    async def writer():
-        for i in range(0, total, piece):
-            await conn.write(data[i : i + piece])
-
-    async def reader():
-        got = bytearray()
-        while len(got) < total:
-            chunk = await conn.read()
-            assert chunk, f"ended after {len(got)} bytes"
-            got += chunk
-        return bytes(got)
-
-    _, got = await asyncio.gather(writer(), reader())
-    assert got == data
-
-
 def connect_cases():
-    cases = json.loads((VECTORS / "connect.json").read_text())["cases"]
-    return [c for c in cases if not c["server"]["enable_websocket"] and not c["server"]["enable_resume"]]
+    return json.loads((VECTORS / "connect.json").read_text())["cases"]
 
 
 def test_connect_vectors():
     cases = connect_cases()
-    assert len(cases) > 60
+    assert len(cases) > 250
 
     async def main():
-        async with serving(ServerConfig(poll_mode="batch")) as (_, batch_url):
-            async with serving(ServerConfig(poll_mode="stream")) as (_, stream_url):
-                async with httpx.AsyncClient() as http:
-                    for c in cases:
-                        url = stream_url if c["server"]["poll_mode"] == "stream" else batch_url
-                        resp = await http.post(
-                            url + "/tunnel/connect",
-                            content=c["request_body"],
-                            headers={"Content-Type": "application/json"},
-                        )
-                        got = {"status": resp.status_code}
-                        if resp.status_code == 200:
-                            body = resp.json()
-                            assert body["protocol_version"] == 1
-                            assert len(body["session_id"]) == 32
-                            int(body["session_id"], 16)
-                            for k in ("poll_mode", "upload_stream_mode", "transport", "resumable", "batch_resume"):
-                                if k in body:
-                                    got[k] = body[k]
-                            got["limits"] = body["limits"]
-                            if body.get("meta"):
-                                got["meta"] = body["meta"]
-                        assert got == c["response"], c["name"]
+        async with contextlib.AsyncExitStack() as stack:
+            urls = {}
+            for c in cases:
+                key = json.dumps(c["server"], sort_keys=True)
+                if key not in urls:
+                    _, urls[key] = await stack.enter_async_context(serving(ServerConfig(**c["server"])))
+            async with httpx.AsyncClient() as http:
+                for c in cases:
+                    url = urls[json.dumps(c["server"], sort_keys=True)]
+                    resp = await http.post(
+                        url + "/tunnel/connect",
+                        content=c["request_body"],
+                        headers={"Content-Type": "application/json"},
+                    )
+                    got = {"status": resp.status_code}
+                    if resp.status_code == 200:
+                        body = resp.json()
+                        assert body["protocol_version"] == 1
+                        assert len(body["session_id"]) == 32
+                        int(body["session_id"], 16)
+                        for k in ("poll_mode", "upload_stream_mode", "transport", "resumable", "batch_resume"):
+                            if k in body:
+                                got[k] = body[k]
+                        got["limits"] = body["limits"]
+                        if body.get("meta"):
+                            got["meta"] = body["meta"]
+                    assert got == c["response"], c["name"]
 
     run(main())
 
@@ -308,3 +293,126 @@ def test_parse_duration(text, seconds):
 def test_parse_duration_rejects(text):
     with pytest.raises(Exception):
         parse_duration(text)
+
+
+RESUME_CONFIG = dict(poll_mode="stream", enable_websocket=True, enable_resume=True, resume_grace=10)
+
+
+@pytest.mark.parametrize("name,options,transport", RESUMABLE_CASES, ids=[c[0] for c in RESUMABLE_CASES])
+def test_resumable_echo_with_client(name, options, transport):
+    async def main():
+        async with serving(ServerConfig(**RESUME_CONFIG), echo_hooks()) as (server, url):
+            conn = await Connector(url, prefer_resume=True, **options).connect()
+            assert conn.resumable and conn.transport == transport
+            assert server.get(conn.session_id).resumable
+            await echo_check(conn, 1 << 20, 10000)
+            await conn.close()
+
+    run(main())
+
+
+@pytest.mark.parametrize("name,options,transport", RESUMABLE_CASES, ids=[c[0] for c in RESUMABLE_CASES])
+def test_resume_survives_kills(name, options, transport):
+    async def main():
+        async with serving(ServerConfig(**RESUME_CONFIG), echo_hooks()) as (_, url):
+            await resume_survives_kills(url, options, transport)
+
+    run(main())
+
+
+@pytest.mark.parametrize("name,options,transport", RESUMABLE_CASES, ids=[c[0] for c in RESUMABLE_CASES])
+def test_server_close_ends_resumable_conn(name, options, transport):
+    async def main():
+        async with serving(ServerConfig(**RESUME_CONFIG), echo_hooks()) as (server, url):
+            conn = await Connector(url, prefer_resume=True, **options).connect()
+            await echo_check(conn, 1000, 100)
+            server.close_session(server.get(conn.session_id), DisconnectReason.SERVER_CLOSE)
+            await asyncio.wait_for(conn.transport_failed.wait(), 15)
+            assert await conn.read() == b""
+            await conn.close()
+
+    run(main())
+
+
+def test_websocket_without_resume():
+    async def main():
+        async with serving(ServerConfig(enable_websocket=True), echo_hooks()) as (server, url):
+            conn = await Connector(url, prefer_websocket=True).connect()
+            assert conn.transport == "websocket" and not conn.resumable
+            await echo_check(conn, 1 << 20, 10000)
+            async with httpx.AsyncClient() as http:
+                resp = await http.get(f"{url}/tunnel/{conn.session_id}/ws")
+                assert resp.status_code == 409
+                resp = await http.post(f"{url}/tunnel/{conn.session_id}/resume", json={"protocol_version": 1})
+                assert resp.status_code == 409
+            await conn.close()
+
+    run(main())
+
+
+def test_resume_handshake_errors():
+    async def main():
+        async with serving(ServerConfig(**RESUME_CONFIG)) as (server, url):
+            async with httpx.AsyncClient() as http:
+                body = {"protocol_version": 1, "prefer_resume": True, "batch_resume": True}
+                sid = (await http.post(url + "/tunnel/connect", json=body)).json()["session_id"]
+                resume = f"{url}/tunnel/{sid}/resume"
+                assert (await http.post(resume, json={"protocol_version": 2})).status_code == 426
+                assert (await http.post(resume, content=b'{"recv_offset":-1}')).status_code == 400
+                assert (await http.post(f"{url}/tunnel/nope/resume", json={})).status_code == 404
+                resp = await http.post(resume, json={"protocol_version": 1, "recv_offset": 0})
+                assert resp.status_code == 200
+                assert resp.json() == {"resumed": True, "recv_offset": 0}
+                resp = await http.post(resume, json={"protocol_version": 1, "recv_offset": 5})
+                assert resp.status_code == 409
+                assert not server.get(sid).resumable
+
+    run(main())
+
+
+def test_detached_resumable_session_waits_out_its_grace():
+    reasons = []
+
+    async def main():
+        cfg = ServerConfig(
+            poll_timeout=0.2, session_timeout=0.4, sweep_interval=0.1, enable_resume=True, resume_grace=1.0
+        )
+        async with serving(cfg, Hooks(on_disconnect=lambda s, r: reasons.append(r))) as (server, url):
+            async with httpx.AsyncClient() as http:
+                body = {"protocol_version": 1, "prefer_resume": True, "batch_resume": True}
+                sid = (await http.post(url + "/tunnel/connect", json=body)).json()["session_id"]
+                s = server.get(sid)
+                assert s.resumable and s.resume_deadline is not None
+                await asyncio.sleep(0.6)
+                assert server.get(sid) is s
+                assert not server.close_if_idle(s, DisconnectReason.SERVER_CLOSE)
+                await asyncio.sleep(0.8)
+                assert server.get(sid) is None
+        assert reasons == [DisconnectReason.EVICTED]
+
+    run(main())
+
+
+def test_on_poll_dropped():
+    dropped = []
+
+    async def main():
+        cfg = ServerConfig(poll_timeout=5, session_timeout=10)
+        async with serving(cfg, Hooks(on_poll_dropped=dropped.append)) as (server, url):
+            async with httpx.AsyncClient(timeout=10) as http:
+                sid = (await http.post(url + "/tunnel/connect", json={"protocol_version": 1})).json()["session_id"]
+            async with httpx.AsyncClient(timeout=10) as doomed:
+                parked = asyncio.ensure_future(doomed.post(f"{url}/tunnel/{sid}/poll"))
+                await asyncio.sleep(0.2)
+                parked.cancel()
+            await asyncio.sleep(0.2)
+            assert dropped == [server.get(sid)]
+
+    run(main())
+
+
+def test_resume_config_check():
+    with pytest.raises(ValueError):
+        Server(ServerConfig(enable_resume=True, resume_grace=301))
+    with pytest.raises(ValueError):
+        Server(ServerConfig(enable_resume=True, resume_grace=0))

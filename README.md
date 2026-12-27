@@ -5,7 +5,7 @@ an asyncio client and server for a reliable byte stream over HTTP, and a
 yamux session compatible with the Go reference implementation,
 [pollmux](https://github.com/DiamondGo/pollmux).
 
-Status: 0.1.0, the first release; the API may still change before 1.0.
+Status: 0.2.0, implementing every conformance level; the API may still change before 1.0.
 
 ## Conformance
 
@@ -13,13 +13,13 @@ Status: 0.1.0, the first release; the API may still change before 1.0.
 |---|---|---|
 | L0: connect, batch upload and download, DELETE | yes | yes |
 | L1: streamed download | yes (`prefer_stream=True`) | yes (`poll_mode="stream"`) |
-| L2: streamed upload and probe | no | yes (`poll_mode="stream"`) |
-| L3: WebSocket | no | no |
-| L4: resumable sessions | no | no |
+| L2: streamed upload and probe | yes (`upload_stream_preference`) | yes (`poll_mode="stream"`) |
+| L3: WebSocket | yes (`prefer_websocket=True`) | yes (`enable_websocket=True`) |
+| L4: resumable sessions | yes (`prefer_resume=True`) | yes (`enable_resume=True`) |
 
-Levels not implemented are simply not requested (client) or not offered
-(server), and every peer falls back, so both ends work with any other
-implementation, including a server configured for WebSocket or resume.
+A peer that offers or asks for less is met where it is: every combination
+falls back to what both ends support, so this works with any other
+implementation.
 
 yamux: both opening and accepting streams, per
 [YAMUX_PROFILE.md](https://github.com/DiamondGo/pollmux-spec/blob/main/YAMUX_PROFILE.md).
@@ -27,10 +27,11 @@ The implementation never sends Pings and uses the fixed 256 KiB window.
 
 ## Usage
 
-Requires Python 3.10 or later and [httpx](https://www.python-httpx.org/).
+Requires Python 3.10 or later, [httpx](https://www.python-httpx.org/) and
+[websockets](https://websockets.readthedocs.io/).
 
 ```sh
-pip install git+https://github.com/DiamondGo/pollmux-py@v0.1.0
+pip install git+https://github.com/DiamondGo/pollmux-py@v0.2.0
 ```
 
 ```python
@@ -50,6 +51,15 @@ async def main():
 asyncio.run(main())
 ```
 
+`Connector` takes the transport preferences: `prefer_stream` (streamed
+download), `upload_stream_preference` (`""` probes whether a streamed upload
+gets through and falls back to batch, `"stream"` and `"batch"` force one),
+`prefer_websocket` and `prefer_resume`. A resumable session survives its
+connections being cut: the client resumes it within the server's grace and
+the byte stream carries on without loss or duplication
+([PROTOCOL.md §14](https://github.com/DiamondGo/pollmux-spec/blob/main/PROTOCOL.md#14-resumable-sessions)).
+`conn.transport` names what was negotiated.
+
 Use `server_session(conn)` and `await sess.accept_stream()` on the end that
 accepts streams. `conn.transport_failed` is set when the session ended for
 any reason other than closing it yourself; callers that reconnect should
@@ -58,7 +68,7 @@ back off in that case ([PROTOCOL.md §19](https://github.com/DiamondGo/pollmux-s
 ### Server
 
 The server runs on [aiohttp](https://docs.aiohttp.org/)
-(`pip install 'pollmux[server] @ git+https://github.com/DiamondGo/pollmux-py@v0.1.0'`).
+(`pip install 'pollmux[server] @ git+https://github.com/DiamondGo/pollmux-py@v0.2.0'`).
 Each session is a byte stream, the same `read`/`write`/`close` shape as a
 client `Conn`, so yamux runs on it the same way:
 
@@ -83,9 +93,11 @@ server.add_routes(app, "/tunnel")        # also starts and stops the sweeper
 web.run_app(app, handler_cancellation=True)
 ```
 
-Run it with `handler_cancellation=True`: a poll whose connection drops is
+`ServerConfig(enable_websocket=True, enable_resume=True)` offers WebSocket
+and resumable sessions to clients that ask; `resume_grace` bounds how long a
+cut session waits for its client. Run it with `handler_cancellation=True`: a poll whose connection drops is
 then cancelled at once rather than taking downstream bytes it cannot
-deliver. `Hooks` also has `authenticate`, `on_poll` and `on_disconnect`;
+deliver. `Hooks` also has `authenticate`, `on_poll`, `on_poll_dropped` and `on_disconnect`;
 `Server.close_session` and `close_if_idle` end sessions from the
 application.
 
@@ -105,7 +117,7 @@ POLLMUX_SRC=../pollmux pytest                # plus interop with the Go server
 
 # the Go conformance suite and Go client against this server
 cd ../pollmux && POLLMUX_CONFORMANCE_SERVER="python -m pollmux.testserver" \
-    go test -run 'Conformance|External' .
+    POLLMUX_CONFORMANCE_OFFERS=websocket,resume go test -run 'Conformance|External' .
 ```
 
 The interop tests run the Go reference server, `pollmux-testserver`, built

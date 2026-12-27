@@ -9,8 +9,6 @@ killed. -mode:
   yamux-echo  run a yamux server session and echo every stream
   yamux-open  run a yamux client session, open one stream, write -greeting
               on it, then echo it
-
--websocket and -resume are refused: this server offers neither.
 """
 
 from __future__ import annotations
@@ -79,8 +77,8 @@ def _args(argv: list[str] | None) -> argparse.Namespace:
     opt("greeting", default="hello\n", help="first bytes written on the stream opened by -mode yamux-open")
     opt("close-on", default="", help="-mode raw: close the session when the upstream bytes contain this marker")
     opt("poll-mode", default=POLL_MODE_BATCH, choices=(POLL_MODE_BATCH, POLL_MODE_STREAM))
-    flag("websocket", "offer WebSocket transport (refused)")
-    flag("resume", "offer resumable sessions (refused)")
+    flag("websocket", "offer WebSocket transport")
+    flag("resume", "offer resumable sessions")
     opt("token", default="", help="require Authorization: Bearer <token> on connect (default $POLLMUX_TOKEN)")
     for name in ("poll-timeout", "session-timeout", "heartbeat", "stream-max-duration", "resume-grace"):
         opt(name, type=parse_duration, default=0.0, help="duration (0: default)")
@@ -91,12 +89,13 @@ def _args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _config(a: argparse.Namespace) -> ServerConfig:
-    cfg = ServerConfig(poll_mode=a.poll_mode)
+    cfg = ServerConfig(poll_mode=a.poll_mode, enable_websocket=a.websocket, enable_resume=a.resume)
     for attr, value in (
         ("poll_timeout", a.poll_timeout),
         ("session_timeout", a.session_timeout),
         ("heartbeat_interval", a.heartbeat),
         ("stream_max_duration", a.stream_max_duration),
+        ("resume_grace", a.resume_grace),
         ("poll_buffer_bytes", a.poll_buffer),
         ("max_send_bytes", a.max_send),
     ):
@@ -209,9 +208,6 @@ async def _serve(a: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     a = _args(argv)
-    if a.websocket or a.resume:
-        print("pollmux.testserver: -websocket and -resume are not offered by this server", file=sys.stderr)
-        return 2
     if a.v:
         logging.basicConfig(level=logging.DEBUG, stream=sys.stderr)
     try:
