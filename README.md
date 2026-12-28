@@ -15,7 +15,7 @@ Status: 0.2.0, implementing every conformance level; the API may still change be
 | L1: streamed download | yes (`prefer_stream=True`) | yes (`poll_mode="stream"`) |
 | L2: streamed upload and probe | yes (`upload_stream_preference`) | yes (`poll_mode="stream"`) |
 | L3: WebSocket | yes (`prefer_websocket=True`) | yes (`enable_websocket=True`) |
-| L4: resumable sessions | yes (`prefer_resume=True`) | yes (`enable_resume=True`) |
+| L4: resumable sessions, including batch resume | yes (`prefer_resume=True`) | yes (`enable_resume=True`) |
 
 A peer that offers or asks for less is met where it is: every combination
 falls back to what both ends support, so this works with any other
